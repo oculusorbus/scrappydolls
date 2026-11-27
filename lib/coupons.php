@@ -28,19 +28,35 @@ function coupon_find(string $code): ?array {
     return $row ?: null;
 }
 
+function coupon_is_expired(array $coupon): bool {
+    return !empty($coupon['expires_at']) && strtotime((string)$coupon['expires_at']) < time();
+}
+
+function coupon_is_used_up(array $coupon): bool {
+    return $coupon['max_uses'] !== null && (int)$coupon['used_count'] >= (int)$coupon['max_uses'];
+}
+
+/**
+ * 'active', 'off', 'expired' or 'used up', ignoring the order minimum.
+ * Checkout and the offer bar both go by this, so the bar is up exactly
+ * when the code it advertises works.
+ */
+function coupon_status(array $coupon): string {
+    if (empty($coupon['active']))    return 'off';
+    if (coupon_is_expired($coupon))  return 'expired';
+    if (coupon_is_used_up($coupon))  return 'used up';
+    return 'active';
+}
+
 /**
  * Why this coupon can't be used right now, or null if it can.
  * $subtotalCents is the pre-discount item subtotal it would apply to.
  */
 function coupon_problem(array $coupon, int $subtotalCents): ?string {
-    if (empty($coupon['active'])) {
-        return 'That code is no longer active.';
-    }
-    if (!empty($coupon['expires_at']) && strtotime((string)$coupon['expires_at']) < time()) {
-        return 'That code has expired.';
-    }
-    if ($coupon['max_uses'] !== null && (int)$coupon['used_count'] >= (int)$coupon['max_uses']) {
-        return 'That code has already been used.';
+    switch (coupon_status($coupon)) {
+        case 'off':     return 'That code is no longer active.';
+        case 'expired': return 'That code has expired.';
+        case 'used up': return 'That code has already been used.';
     }
     if ((int)$coupon['min_subtotal_cents'] > 0 && $subtotalCents < (int)$coupon['min_subtotal_cents']) {
         return 'That code needs an order of at least '

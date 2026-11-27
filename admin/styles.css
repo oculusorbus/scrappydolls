@@ -471,8 +471,21 @@ tr.row-dirty:hover td{background:color-mix(in oklab,var(--rose-light) 35%, var(-
   font-weight:600;margin-top:.45rem;
 }
 
-/* Offer bar editor (coupons page) ---------------------------------- */
-.promo-blurb{margin:-.4rem 0 1.2rem;font-size:.9rem;color:var(--ink-muted);max-width:46rem}
+/* Offer bar (coupons page) ----------------------------------------- */
+/* Status line at the top, and the "Advertise" section of a coupon form. */
+.promo-status p{margin:0;font-size:.95rem}
+.promo-status p + p{margin-top:.35rem}
+.promo-status code{font-size:.95em;font-weight:700;letter-spacing:.04em}
+.promo-status .hint,.promo-section .hint{font-size:.8rem;color:var(--ink-muted)}
+.promo-section{border-top:1px solid var(--rule-soft);padding-top:1.1rem;margin-bottom:1.25rem}
+.promo-toggle{display:flex;align-items:center;gap:.6rem;font-weight:600;font-size:.95rem;cursor:pointer}
+.promo-fields[hidden]{display:none}
+.promo-replace{
+  margin-top:1rem;padding:.6rem .85rem;border-radius:8px;font-size:.88rem;
+  background:var(--amber-soft);color:var(--amber);
+}
+.promo-flag{display:inline-block;margin-top:.3rem;font-size:.75rem;font-weight:600;color:var(--rose)}
+.promo-flag.is-off{color:var(--ink-muted)}
 .promo-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(15rem,1fr));gap:1rem;margin-bottom:1rem}
 
 .promo-swatches{display:flex;flex-wrap:wrap;gap:.85rem}
@@ -495,7 +508,6 @@ tr.row-dirty:hover td{background:color-mix(in oklab,var(--rose-light) 35%, var(-
 }
 /* Holds the real .promo-bar over a sketch of the page it sits on. */
 .promo-preview{overflow:hidden;border:1px solid var(--rule);border-radius:12px;background:#faf3ee}
-.promo-preview.is-off{opacity:.45;filter:grayscale(.65)}
 .promo-preview .promo-bar-inner{cursor:default}
 .promo-preview .pv-page{
   display:flex;align-items:center;justify-content:space-between;

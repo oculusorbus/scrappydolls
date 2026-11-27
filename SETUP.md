@@ -42,11 +42,13 @@ Self-contained PHP/MySQL e-commerce for Kanda's dolls, with a public shop, an ad
    mysql -u <user> -p scrappydolls < sql/migrations/010_add_site_settings.sql
    mysql -u <user> -p scrappydolls < sql/migrations/011_promo_bar.sql
    mysql -u <user> -p scrappydolls < sql/migrations/012_add_bargain.sql
+   mysql -u <user> -p scrappydolls < sql/migrations/013_offer_bar_on_coupons.sql
    ```
    Migrations are additive — safe to run on an already-populated DB. If you set up before a migration existed, run it now: 002 enables Reports, 003 enables the Featured flag, 004 bumps existing "Scrappy Doll #N" titles by +100 to align with the catalog protocol (#1→#101, #99→#199, etc.). 004 is idempotent — re-running it does nothing once numbers are at 101+; 010 adds the
    `site_settings` table behind the offer bar (see **Operational notes**), and 011 renames its
    keys after the bar moved from a corner banner to a full-width strip. 012 adds the
-   Bargain flag behind the shop's Bargains tab.
+   Bargain flag behind the shop's Bargains tab. 013 moves the offer bar onto the coupon it
+   advertises, so the bar only shows while that code works and comes down when it expires.
    (Migrations 005–009 came in with the cart, coupons, and sales tax — run those too if
    you set up before they existed.)
 
@@ -126,12 +128,13 @@ If `webhook_id` is empty, the webhook endpoint refuses all requests (signature v
 
 **Adding a doll** (mom's flow): `/admin/products.php` → **+ Add new doll** → fill title, price, description, drag images, set status to Available → Save. Doll instantly appears at `/shop/`.
 
-**Announcing a sale** (stepdad's flow): `/admin/coupons.php` → create the code → in the
-**Offer bar** card at the top, write the offer (as long as you like — it wraps), put the code
-in the code box, pick a color, tick **Show it on the site**, Save. A colored strip runs across
-the top of every public page — home, shop, doll pages, cart, contact, legal — until it's
-unticked. The preview in the card is the real bar, same markup and stylesheet, so what it
-shows is what visitors get.
+**Announcing a sale** (stepdad's flow): `/admin/coupons.php` → **+ New coupon** → fill in the
+code, what it does, and when it expires → tick **Advertise this coupon in the offer bar**,
+write the message, pick a color → **Create coupon**. A colored strip runs across the top of
+every public page (home, shop, doll pages, cart, contact, legal) with the real code at the end.
+It shows only while that coupon works, so it comes down by itself when the coupon expires, is
+used up, or is turned off. Only one coupon can be on the bar; ticking another replaces it. The
+status line at the top of the Coupons page says what the bar is doing right now.
 
 **Changing the home page** (mom & stepdad's flow): `/admin/home.php` → open a section →
 edit → **Save this section**. Every word and photo on the home page is there, grouped the way
@@ -225,11 +228,12 @@ If the EU/UK ever becomes a meaningful audience, you'll likely want to add a coo
 | `admin/reports.php` | Analytics dashboard: KPIs, funnel, channels, geography, operations |
 | `lib/analytics.php` | First-party tracking helpers (page views, intents, UTM) |
 | `sql/migrations/002_add_analytics.sql` | Adds page_views, order_intents, UTM cols on orders |
-| `lib/settings.php` | Admin-editable site settings + the site-wide offer bar (palette, text, markup, CSS) |
+| `lib/settings.php` | Admin-editable site settings + the site-wide offer bar (palette, markup, CSS; reads the advertised coupon) |
 | `lib/home_content.php` | Home page copy + photos: the schema, the originals as defaults, and the render helpers |
 | `admin/home.php` | Home page editor — every section, with add/remove rows and photo upload |
 | `sql/migrations/010_add_site_settings.sql` | Adds the `site_settings` key/value table |
 | `sql/migrations/011_promo_bar.sql` | Renames the banner's settings keys (`snipe_*` → `promo_*`) |
+| `sql/migrations/013_offer_bar_on_coupons.sql` | Moves the offer bar's settings onto the coupon it advertises |
 | `api/create-order.php` | Called by Smart Buttons to create the PayPal order |
 | `api/capture-order.php` | Called on user approval; captures payment, marks sold, emails |
 | `api/webhook.php` | PayPal webhook (verify signature, idempotent) |

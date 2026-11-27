@@ -9,36 +9,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     csrf_require_post();
     $action = $_POST['action'] ?? '';
 
-    if ($action === 'save_promo') {
-        $text = trim((string)($_POST['promo_text'] ?? ''));
-        $code = trim((string)($_POST['promo_code'] ?? ''));
-        $on   = !empty($_POST['promo_on']) ? '1' : '0';
-
-        if ($on === '1' && $text === '') {
-            $errors[] = 'Type the offer before turning the bar on — e.g. "20% off every doll through Sunday".';
-        }
-        if (!$errors) {
-            try {
-                setting_set(PROMO_ON,      $on);
-                setting_set(PROMO_TEXT,    mb_substr($text, 0, PROMO_TEXT_MAX));
-                setting_set(PROMO_CODE,    mb_substr($code, 0, PROMO_CODE_MAX));
-                setting_set(PROMO_PALETTE, promo_palette_key((string)($_POST['promo_palette'] ?? '')));
-                setting_set(PROMO_LINK,    promo_clean_link((string)($_POST['promo_link'] ?? '')));
-            } catch (Throwable $e) {
-                // Almost always the one cause: migration 010 hasn't been run.
-                error_log('Saving promo bar settings failed: ' . $e->getMessage());
-                $errors[] = 'Could not save the bar — the site_settings table is missing. '
-                    . 'Run sql/migrations/010_add_site_settings.sql against the database.';
-            }
-            if (!$errors) {
-                flash('success', $on === '1'
-                    ? 'Offer bar saved — it\'s live across the site now.'
-                    : 'Offer bar saved and turned off.');
-                redirect('/admin/coupons.php');
-            }
-        }
-    }
-
     if ($action === 'toggle') {
         $id = (int)($_POST['id'] ?? 0);
         $stmt = db()->prepare('UPDATE coupons SET active = 1 - active WHERE id = :id');
@@ -66,6 +36,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $maxUses     = trim((string)($_POST['max_uses'] ?? ''));
         $expires     = trim((string)($_POST['expires_at'] ?? ''));
         $active      = !empty($_POST['active']) ? 1 : 0;
+        $promoOn     = !empty($_POST['promo_on']) ? 1 : 0;
+        $promoText   = mb_substr(trim((string)($_POST['promo_text'] ?? '')), 0, PROMO_TEXT_MAX);
+        $promoPal    = promo_palette_key((string)($_POST['promo_palette'] ?? ''));
+        $promoLink   = promo_clean_link((string)($_POST['promo_link'] ?? ''));
 
         if (!preg_match('/^[A-Z0-9_-]{2,40}$/', $code)) {
             $errors[] = 'Code must be 2–40 letters, numbers, dashes, or underscores (e.g. SUMMER10).';
@@ -116,6 +90,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
 
+        if ($promoOn && $promoText === '') {
+            $errors[] = 'Write the offer bar message, or untick "Advertise this coupon in the offer bar".';
+        }
+
         if (!$errors) {
             // Code must be unique (other than the row being edited).
             $dupe = db()->prepare('SELECT id FROM coupons WHERE code = :c' . ($id ? ' AND id <> :id' : ''));
@@ -134,24 +112,63 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ':max'  => $maxUsesVal,
                 ':exp'  => $expiresAt,
                 ':act'  => $active,
+                ':pon'  => $promoOn,
+                ':ptx'  => $promoText !== '' ? $promoText : null,
+                ':ppl'  => $promoPal,
+                ':plk'  => $promoLink !== '' ? $promoLink : null,
             ];
-            if ($id) {
-                $params[':id'] = $id;
-                db()->prepare('
-                    UPDATE coupons SET code=:code, note=:note, percent_off=:pct, amount_off_cents=:amt,
-                        free_shipping=:fs, min_subtotal_cents=:min, max_uses=:max, expires_at=:exp, active=:act
-                    WHERE id=:id
-                ')->execute($params);
-                flash('success', "Coupon $code updated.");
-            } else {
-                db()->prepare('
-                    INSERT INTO coupons (code, note, percent_off, amount_off_cents, free_shipping,
-                        min_subtotal_cents, max_uses, expires_at, active)
-                    VALUES (:code, :note, :pct, :amt, :fs, :min, :max, :exp, :act)
-                ')->execute($params);
-                flash('success', "Coupon $code created. Share the code with whoever should use it.");
+            $replaced = $promoOn ? promo_coupon() : null;
+            if ($replaced && (int)$replaced['id'] === $id) $replaced = null;
+
+            $pdo = db();
+            try {
+                $pdo->beginTransaction();
+                if ($id) {
+                    $params[':id'] = $id;
+                    $pdo->prepare('
+                        UPDATE coupons SET code=:code, note=:note, percent_off=:pct, amount_off_cents=:amt,
+                            free_shipping=:fs, min_subtotal_cents=:min, max_uses=:max, expires_at=:exp, active=:act,
+                            promo_on=:pon, promo_text=:ptx, promo_palette=:ppl, promo_link=:plk
+                        WHERE id=:id
+                    ')->execute($params);
+                    $savedId = $id;
+                } else {
+                    $pdo->prepare('
+                        INSERT INTO coupons (code, note, percent_off, amount_off_cents, free_shipping,
+                            min_subtotal_cents, max_uses, expires_at, active,
+                            promo_on, promo_text, promo_palette, promo_link)
+                        VALUES (:code, :note, :pct, :amt, :fs, :min, :max, :exp, :act,
+                            :pon, :ptx, :ppl, :plk)
+                    ')->execute($params);
+                    $savedId = (int)$pdo->lastInsertId();
+                }
+                // Only one coupon is ever on the bar.
+                if ($promoOn) {
+                    $pdo->prepare('UPDATE coupons SET promo_on = 0 WHERE id <> :id AND promo_on = 1')
+                        ->execute([':id' => $savedId]);
+                }
+                $pdo->commit();
+            } catch (Throwable $e) {
+                if ($pdo->inTransaction()) $pdo->rollBack();
+                error_log('Saving coupon failed: ' . $e->getMessage());
+                $errors[] = 'Could not save the coupon — the database is missing the offer bar columns. '
+                    . 'Run sql/migrations/013_offer_bar_on_coupons.sql against the database.';
             }
-            redirect('/admin/coupons.php');
+
+            if (!$errors) {
+                $msg = $id ? "Coupon $code updated." : "Coupon $code created.";
+                if ($promoOn) {
+                    $status = coupon_status(coupon_find($code) ?? ['active' => 0]);
+                    $msg .= $status === 'active'
+                        ? ' It\'s on the offer bar now' . ($expiresAt ? ' and comes down by itself after ' . date('M j', strtotime($expiresAt)) . '.' : '.')
+                        : " The offer bar is set up but hidden until the coupon works again (it's $status).";
+                    if ($replaced) $msg .= ' It replaced ' . $replaced['code'] . ' on the bar.';
+                } elseif (!$id) {
+                    $msg .= ' Share the code with whoever should use it.';
+                }
+                flash('success', $msg);
+                redirect('/admin/coupons.php');
+            }
         }
     }
 }
@@ -171,22 +188,34 @@ $f = function (string $key, string $default = '') use ($edit) {
     if ($_SERVER['REQUEST_METHOD'] === 'POST') return (string)($_POST[$key] ?? $default);
     return $default;
 };
-$showForm = $edit || isset($_GET['new'])
-    || ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') !== 'save_promo');
+$showForm = $edit || isset($_GET['new']) || $_SERVER['REQUEST_METHOD'] === 'POST';
 
 $coupons = db()->query('SELECT * FROM coupons ORDER BY active DESC, created_at DESC')->fetchAll();
 
-// Site-wide offer bar. On a failed save, show back what was typed.
-$promo = promo_settings();
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'save_promo') {
-    $promo = [
+// What's on the offer bar right now (for the status line), and which
+// coupon is ticked to advertise even if the bar is hidden.
+$barCoupon = promo_coupon();
+$bar       = promo_from_coupon($barCoupon);
+
+// The bar fields in the coupon form: what was typed on a failed save,
+// else the coupon being edited, else blank.
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $formPromo = [
         'on'      => !empty($_POST['promo_on']),
         'text'    => mb_substr(trim((string)($_POST['promo_text'] ?? '')), 0, PROMO_TEXT_MAX),
-        'code'    => mb_substr(trim((string)($_POST['promo_code'] ?? '')), 0, PROMO_CODE_MAX),
         'palette' => promo_palette_key((string)($_POST['promo_palette'] ?? '')),
         'link'    => promo_clean_link((string)($_POST['promo_link'] ?? '')),
     ];
+} else {
+    $formPromo = [
+        'on'      => $edit && !empty($edit['promo_on']),
+        'text'    => $edit ? (string)($edit['promo_text'] ?? '') : '',
+        'palette' => promo_palette_key($edit ? (string)($edit['promo_palette'] ?? '') : ''),
+        'link'    => $edit ? (string)($edit['promo_link'] ?? '') : '/shop/',
+    ];
 }
+// Another coupon already on the bar? The form warns that ticking replaces it.
+$otherOnBar = ($barCoupon && (!$edit || (int)$barCoupon['id'] !== (int)$edit['id'])) ? $barCoupon : null;
 
 $page = 'coupons';
 $title = 'Coupons';
@@ -204,133 +233,31 @@ require __DIR__ . '/header.php';
   <div class="flash flash-error"><?= h($e) ?></div>
 <?php endforeach; ?>
 
-<!-- promo-card:start — the site-wide offer bar, edited here because it
-     advertises the codes on this page. The preview uses the real bar's
-     markup and stylesheet, so it is the thing itself, not a lookalike. -->
-<div class="card promo-card" style="margin-bottom:1.5rem">
-  <h3>Offer bar</h3>
-  <p class="promo-blurb">
-    A colored strip across the top of every page — home, shop, doll pages, cart, all of it.
-    Write as much as you like; it wraps onto more lines as it needs to.
-  </p>
-
-  <form method="post" id="promo-form">
-    <?= csrf_field() ?>
-    <input type="hidden" name="action" value="save_promo">
-
-    <div class="field" style="margin-bottom:1rem">
-      <label for="promo_text">The offer</label>
-      <textarea id="promo_text" name="promo_text" rows="2" maxlength="<?= PROMO_TEXT_MAX ?>"
-                placeholder="e.g. 20% off every doll through Sunday — free shipping on orders over $75"><?= h($promo['text']) ?></textarea>
-      <span class="hint"><span class="promo-count" data-for="promo_text"></span> characters left</span>
-    </div>
-
-    <div class="promo-row">
-      <div class="field">
-        <label for="promo_code">Code to show (optional)</label>
-        <input type="text" id="promo_code" name="promo_code" maxlength="<?= PROMO_CODE_MAX ?>"
-               placeholder="e.g. SUMMER10" value="<?= h($promo['code']) ?>">
-          <span class="hint">Shown in a pill at the end of the message.</span>
-      </div>
-      <div class="field">
-        <label for="promo_link">Where it goes when clicked</label>
-        <input type="text" id="promo_link" name="promo_link" maxlength="255"
-               placeholder="/shop/" value="<?= h($promo['link']) ?>">
-        <span class="hint">Leave blank and the bar is just a sign — nothing to click.</span>
-      </div>
-    </div>
-
-    <div class="field" style="margin-bottom:1rem">
-      <label>Color</label>
-      <div class="promo-swatches">
-        <?php foreach (promo_palettes() as $key => $p): ?>
-          <label class="promo-swatch" title="<?= h($p['label']) ?>">
-            <input type="radio" name="promo_palette" value="<?= h($key) ?>"
-                   <?= $promo['palette'] === $key ? 'checked' : '' ?>>
-            <span style="background:linear-gradient(135deg,<?= h($p['from']) ?>,<?= h($p['to']) ?>)"></span>
-            <em><?= h($p['label']) ?></em>
-          </label>
-        <?php endforeach; ?>
-      </div>
-    </div>
-
-    <p class="promo-preview-label">Preview</p>
-    <?= promo_bar_css() ?>
-    <div class="promo-preview <?= $promo['on'] ? '' : 'is-off' ?>" id="promo-preview">
-      <div class="promo-bar" id="promo-bar"
-           style="--promo-from:#ff3b5c;--promo-to:#b4243d;--promo-ink:#fff">
-        <a class="promo-bar-inner" id="promo-bar-inner">
-          <span class="promo-bar-text"></span>
-          <span class="promo-bar-tail">
-            <span class="promo-bar-code"></span>
-            <span class="promo-bar-go" aria-hidden="true">&rarr;</span>
-          </span>
-        </a>
-      </div>
-      <div class="pv-page">
-        <span class="pv-brand">scrappy<em>dolls</em></span>
-        <span class="pv-nav"></span>
-      </div>
-    </div>
-
-    <div class="field" style="margin:1.25rem 0">
-      <label style="display:flex;align-items:center;gap:.5rem;text-transform:none;letter-spacing:0;font-size:.95rem">
-        <input type="checkbox" id="promo_on" name="promo_on" value="1" <?= $promo['on'] ? 'checked' : '' ?>>
-        Show it on the site
-      </label>
-    </div>
-
-    <button class="btn btn-primary" type="submit">Save offer bar</button>
-  </form>
+<!-- Offer bar status. The bar itself is set up inside a coupon's form,
+     so it can only ever advertise a real code, and it comes down by
+     itself when that coupon stops working. -->
+<div class="card promo-status" style="margin-bottom:1.5rem">
+  <?php if ($bar['on']): ?>
+    <p><strong>Offer bar is showing</strong> on every page, advertising
+       <code><?= h($bar['code']) ?></code>:
+       “<?= h($bar['text']) ?>”</p>
+    <p class="hint">
+      <?php if (!empty($barCoupon['expires_at'])): ?>
+        It comes down by itself after <?= h(date('l, M j', strtotime((string)$barCoupon['expires_at']))) ?>, when the coupon expires.
+      <?php else: ?>
+        The coupon has no expiration date, so the bar stays up until you turn the coupon off or untick “Advertise”.
+      <?php endif; ?>
+      <a href="/admin/coupons.php?id=<?= (int)$barCoupon['id'] ?>#offer-bar">Edit</a>
+    </p>
+  <?php elseif ($barCoupon): ?>
+    <p><strong>Offer bar is hidden.</strong> <code><?= h($barCoupon['code']) ?></code> is set to advertise,
+       but the coupon is <?= h(coupon_status($barCoupon)) ?>, so the bar is down.
+       <a href="/admin/coupons.php?id=<?= (int)$barCoupon['id'] ?>#offer-bar">Edit</a></p>
+  <?php else: ?>
+    <p><strong>Offer bar is off.</strong> To announce a sale across the site, create or edit a coupon and tick
+       “Advertise this coupon in the offer bar”.</p>
+  <?php endif; ?>
 </div>
-
-<script>
-(function () {
-  var palettes = <?= json_encode(promo_palettes(), JSON_HEX_TAG | JSON_HEX_AMP) ?>;
-  var form = document.getElementById('promo-form');
-  if (!form) return;
-  var text = document.getElementById('promo_text');
-  var code = document.getElementById('promo_code');
-  var link = document.getElementById('promo_link');
-  var on   = document.getElementById('promo_on');
-  var bar  = document.getElementById('promo-bar');
-  var row  = document.getElementById('promo-bar-inner');
-  var barText = row.querySelector('.promo-bar-text');
-  var barCode = row.querySelector('.promo-bar-code');
-  var barGo   = row.querySelector('.promo-bar-go');
-  var barTail = row.querySelector('.promo-bar-tail');
-  var preview = document.getElementById('promo-preview');
-
-  function paint() {
-    var t = text.value.trim() || text.placeholder.replace(/^e\.g\. /, '');
-    var c = code.value.trim();
-    var key = (form.querySelector('input[name=promo_palette]:checked') || {}).value;
-    var p = palettes[key] || palettes.cherry;
-
-    barText.textContent = t;
-    barCode.textContent = c;
-    barCode.style.display = c ? '' : 'none';
-    barGo.style.display = link.value.trim() ? '' : 'none';
-    barTail.style.display = (c || link.value.trim()) ? '' : 'none';
-
-    bar.style.setProperty('--promo-from', p.from);
-    bar.style.setProperty('--promo-to', p.to);
-    bar.style.setProperty('--promo-ink', p.ink);
-
-    preview.classList.toggle('is-off', !on.checked);
-
-    form.querySelectorAll('.promo-count').forEach(function (el) {
-      var input = document.getElementById(el.dataset.for);
-      el.textContent = String(input.maxLength - input.value.length);
-    });
-  }
-
-  form.addEventListener('input', paint);
-  form.addEventListener('change', paint);
-  paint();
-})();
-</script>
-<!-- promo-card:end -->
 
 <?php if ($showForm): ?>
   <div class="card" style="margin-bottom:1.5rem">
@@ -401,12 +328,128 @@ require __DIR__ . '/header.php';
         </label>
       </div>
 
+      <!-- The offer bar for this coupon. The preview uses the real bar's
+           markup and stylesheet, so it is the thing itself. -->
+      <div class="promo-section" id="offer-bar">
+        <label class="promo-toggle">
+          <input type="checkbox" id="promo_on" name="promo_on" value="1" <?= $formPromo['on'] ? 'checked' : '' ?>>
+          Advertise this coupon in the offer bar across the site
+        </label>
+        <p class="hint" style="margin:.35rem 0 0 1.6rem">
+          A colored strip across the top of every page. It shows only while this coupon works,
+          so it comes down by itself when the coupon expires, is used up, or is turned off.
+        </p>
+
+        <div class="promo-fields" id="promo-fields">
+          <?php if ($otherOnBar): ?>
+            <div class="promo-replace">
+              <strong><?= h($otherOnBar['code']) ?></strong> is on the offer bar now. Ticking this replaces it.
+            </div>
+          <?php endif; ?>
+
+          <div class="field" style="margin:1rem 0">
+            <label for="promo_text">The message</label>
+            <textarea id="promo_text" name="promo_text" rows="2" maxlength="<?= PROMO_TEXT_MAX ?>"
+                      placeholder="e.g. Free shipping on every order this weekend!"><?= h($formPromo['text']) ?></textarea>
+            <span class="hint"><span class="promo-count" data-for="promo_text"></span> characters left · the code is added at the end for you</span>
+          </div>
+
+          <div class="promo-row">
+            <div class="field">
+              <label for="promo_link">Where it goes when clicked</label>
+              <input type="text" id="promo_link" name="promo_link" maxlength="255"
+                     placeholder="/shop/" value="<?= h($formPromo['link']) ?>">
+              <span class="hint">Leave blank and the bar is just a sign — nothing to click.</span>
+            </div>
+          </div>
+
+          <div class="field" style="margin-bottom:1rem">
+            <label>Color</label>
+            <div class="promo-swatches">
+              <?php foreach (promo_palettes() as $key => $p): ?>
+                <label class="promo-swatch" title="<?= h($p['label']) ?>">
+                  <input type="radio" name="promo_palette" value="<?= h($key) ?>"
+                         <?= $formPromo['palette'] === $key ? 'checked' : '' ?>>
+                  <span style="background:linear-gradient(135deg,<?= h($p['from']) ?>,<?= h($p['to']) ?>)"></span>
+                  <em><?= h($p['label']) ?></em>
+                </label>
+              <?php endforeach; ?>
+            </div>
+          </div>
+
+          <p class="promo-preview-label">Preview</p>
+          <?= promo_bar_css() ?>
+          <div class="promo-preview" id="promo-preview">
+            <div class="promo-bar" id="promo-bar"
+                 style="--promo-from:#ff3b5c;--promo-to:#b4243d;--promo-ink:#fff">
+              <a class="promo-bar-inner" id="promo-bar-inner">
+                <span class="promo-bar-text"></span>
+                <span class="promo-bar-tail">
+                  <span class="promo-bar-code"></span>
+                  <span class="promo-bar-go" aria-hidden="true">&rarr;</span>
+                </span>
+              </a>
+            </div>
+            <div class="pv-page">
+              <span class="pv-brand">scrappy<em>dolls</em></span>
+              <span class="pv-nav"></span>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div style="display:flex;gap:.5rem">
         <button class="btn btn-primary" type="submit"><?= $edit ? 'Save changes' : 'Create coupon' ?></button>
         <a class="btn btn-ghost" href="/admin/coupons.php">Cancel</a>
       </div>
     </form>
   </div>
+
+  <script>
+  (function () {
+    var palettes = <?= json_encode(promo_palettes(), JSON_HEX_TAG | JSON_HEX_AMP) ?>;
+    var on = document.getElementById('promo_on');
+    if (!on) return;
+    var form   = on.form;
+    var fields = document.getElementById('promo-fields');
+    var code   = form.querySelector('input[name=code]');
+    var text   = document.getElementById('promo_text');
+    var link   = document.getElementById('promo_link');
+    var bar    = document.getElementById('promo-bar');
+    var row    = document.getElementById('promo-bar-inner');
+    var barText = row.querySelector('.promo-bar-text');
+    var barCode = row.querySelector('.promo-bar-code');
+    var barGo   = row.querySelector('.promo-bar-go');
+    var barTail = row.querySelector('.promo-bar-tail');
+
+    function paint() {
+      fields.hidden = !on.checked;
+      var t = text.value.trim() || text.placeholder.replace(/^e\.g\. /, '');
+      var c = code.value.trim().toUpperCase();
+      var key = (form.querySelector('input[name=promo_palette]:checked') || {}).value;
+      var p = palettes[key] || palettes.cherry;
+
+      barText.textContent = t;
+      barCode.textContent = c;
+      barCode.style.display = c ? '' : 'none';
+      barGo.style.display = link.value.trim() ? '' : 'none';
+      barTail.style.display = (c || link.value.trim()) ? '' : 'none';
+
+      bar.style.setProperty('--promo-from', p.from);
+      bar.style.setProperty('--promo-to', p.to);
+      bar.style.setProperty('--promo-ink', p.ink);
+
+      form.querySelectorAll('.promo-count').forEach(function (el) {
+        var input = document.getElementById(el.dataset.for);
+        el.textContent = String(input.maxLength - input.value.length);
+      });
+    }
+
+    form.addEventListener('input', paint);
+    form.addEventListener('change', paint);
+    paint();
+  })();
+  </script>
 <?php endif; ?>
 
 <?php if (!$coupons): ?>
@@ -433,8 +476,9 @@ require __DIR__ . '/header.php';
       </thead>
       <tbody>
         <?php foreach ($coupons as $c):
-          $expired = !empty($c['expires_at']) && strtotime((string)$c['expires_at']) < time();
-          $usedUp  = $c['max_uses'] !== null && (int)$c['used_count'] >= (int)$c['max_uses'];
+          $expired = coupon_is_expired($c);
+          $usedUp  = coupon_is_used_up($c);
+          $status  = coupon_status($c);
         ?>
           <tr>
             <td>
@@ -462,9 +506,12 @@ require __DIR__ . '/header.php';
               <?php endif; ?>
             </td>
             <td>
-              <span class="badge badge-<?= !empty($c['active']) && !$expired && !$usedUp ? 'available' : 'sold' ?>">
-                <?= !empty($c['active']) ? ($expired ? 'expired' : ($usedUp ? 'used up' : 'active')) : 'off' ?>
-              </span>
+              <span class="badge badge-<?= $status === 'active' ? 'available' : 'sold' ?>"><?= h($status) ?></span>
+              <?php if (!empty($c['promo_on'])): ?>
+                <br><span class="promo-flag<?= $status === 'active' ? '' : ' is-off' ?>"
+                          title="<?= $status === 'active' ? 'Showing on the offer bar' : 'Set to advertise, but hidden while the coupon is ' . h($status) ?>">
+                  📣 <?= $status === 'active' ? 'on offer bar' : 'bar hidden' ?></span>
+              <?php endif; ?>
             </td>
             <td class="actions">
               <form method="post" style="display:inline">

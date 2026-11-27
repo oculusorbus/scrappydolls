@@ -6,9 +6,8 @@ declare(strict_types=1);
  * from the admin panel (as opposed to config.php, which is deploy-time
  * and gitignored). One row per key in `site_settings`.
  *
- * Its user is the promo bar — the colored strip across the top of every
- * public page announcing whatever discount is running. It's edited on
- * /admin/coupons.php, right next to the codes it advertises.
+ * Used by the home page editor (lib/home_content.php). The offer bar used
+ * to live here too; its settings now sit on the coupon it advertises.
  */
 
 /**
@@ -16,7 +15,7 @@ declare(strict_types=1);
  *
  * If the table isn't there yet (files deployed before migration 010 was
  * run), behave as if nothing is set rather than taking the whole site
- * down — the bar just stays hidden until the migration lands.
+ * down — the home page just falls back to its built-in copy.
  */
 function settings_all(): array {
     if (isset($GLOBALS['__settings'])) return $GLOBALS['__settings'];
@@ -54,18 +53,11 @@ function setting_delete(string $key): void {
 // Promo bar
 // ---------------------------------------------------------------
 
-const PROMO_ON      = 'promo_on';
-const PROMO_TEXT    = 'promo_text';
-const PROMO_CODE    = 'promo_code';
-const PROMO_PALETTE = 'promo_palette';
-const PROMO_LINK    = 'promo_link';
-
 /**
  * The bar wraps, so the message can run long — this cap only exists so
  * a stray paste can't push the whole page below the fold.
  */
 const PROMO_TEXT_MAX = 240;
-const PROMO_CODE_MAX = 40;
 
 /**
  * The colors the bar is allowed to be. Only the *key* is stored, so
@@ -108,18 +100,44 @@ function promo_clean_link(string $link): string {
 }
 
 /**
- * Current bar settings, normalized. `on` is only true when there is
- * actually something to say.
+ * The coupon the bar is advertising, whether or not it's usable right
+ * now, or null if no coupon has "advertise" ticked. The admin keeps at
+ * most one ticked; the ORDER BY just makes a stray second one harmless.
+ *
+ * Before migration 013 the columns don't exist: behave as "no bar"
+ * rather than take every public page down.
  */
-function promo_settings(): array {
-    $text = trim(setting_get(PROMO_TEXT));
+function promo_coupon(): ?array {
+    static $done = false, $row = null;
+    if ($done) return $row;
+    $done = true;
+    try {
+        $r = db()->query('SELECT * FROM coupons WHERE promo_on = 1 ORDER BY updated_at DESC, id DESC LIMIT 1')->fetch();
+        $row = $r ?: null;
+    } catch (Throwable $e) {
+        error_log('Offer bar unavailable (run sql/migrations/013_offer_bar_on_coupons.sql): ' . $e->getMessage());
+    }
+    return $row;
+}
+
+/**
+ * Bar settings drawn from a coupon row. `on` is true only while the
+ * coupon itself works at checkout, so the bar comes down by itself when
+ * the coupon expires, is used up, or is turned off.
+ */
+function promo_from_coupon(?array $c): array {
+    $text = $c ? trim((string)$c['promo_text']) : '';
     return [
-        'on'      => setting_get(PROMO_ON) === '1' && $text !== '',
+        'on'      => $c !== null && !empty($c['promo_on']) && $text !== '' && coupon_status($c) === 'active',
         'text'    => $text,
-        'code'    => trim(setting_get(PROMO_CODE)),
-        'palette' => promo_palette_key(setting_get(PROMO_PALETTE, 'cherry')),
-        'link'    => promo_clean_link(setting_get(PROMO_LINK)),
+        'code'    => $c ? (string)$c['code'] : '',
+        'palette' => promo_palette_key($c ? (string)$c['promo_palette'] : 'cherry'),
+        'link'    => promo_clean_link($c ? (string)$c['promo_link'] : ''),
     ];
+}
+
+function promo_settings(): array {
+    return promo_from_coupon(promo_coupon());
 }
 
 /**

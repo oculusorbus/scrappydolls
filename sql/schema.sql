@@ -74,6 +74,12 @@ CREATE TABLE coupons (
   used_count INT UNSIGNED NOT NULL DEFAULT 0,
   expires_at DATETIME DEFAULT NULL,
   active TINYINT(1) NOT NULL DEFAULT 1,
+  -- Offer bar: at most one coupon has promo_on = 1; the bar shows only
+  -- while that coupon is usable (see migration 013).
+  promo_on TINYINT(1) NOT NULL DEFAULT 0,
+  promo_text VARCHAR(240) DEFAULT NULL,
+  promo_palette VARCHAR(20) NOT NULL DEFAULT 'cherry',
+  promo_link VARCHAR(255) DEFAULT NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   INDEX idx_active (active)
